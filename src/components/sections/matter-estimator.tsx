@@ -27,7 +27,7 @@ import { TrademarkBadge } from '@/components/ui/trademark-badge';
 
 export interface EstimateResult {
   success: boolean;
-  source?: 'n8n' | 'estimator_engine';
+  source?: 'estimator_engine';
   estimateId?: string;
   serviceType: string;
   currency: CurrencyCode;
@@ -50,8 +50,8 @@ export interface EstimateResult {
   error?: string;
 }
 
-// Exactly matching n8n's ALLOWED_SERVICES
-const N8N_SERVICES = [
+// Supported page-based estimates
+const ESTIMATE_SERVICES = [
   {
     id: 'Litigation Support',
     label: 'Litigation Support',
@@ -256,7 +256,7 @@ export function MatterEstimator() {
     if (e.target.files && e.target.files[0]) {
       const selectedFile = e.target.files[0];
       if (!selectedFile.name.toLowerCase().endsWith('.pdf')) {
-        setErrorMessage('Please upload a valid PDF file (.pdf) for matter estimation.');
+        setErrorMessage('Please choose a valid PDF file (.pdf) for matter estimation.');
         setFile(null);
         return;
       }
@@ -285,19 +285,28 @@ export function MatterEstimator() {
     setLoading(true);
 
     try {
-      const formData = new FormData();
-      formData.append('file', file, file.name);
-      formData.append('service', service);
-      formData.append('email', email.trim());
-      formData.append('turnaround', turnaround);
-      formData.append('currency', currency);
-      if (clientReference.trim()) {
-        formData.append('client_reference', clientReference.trim());
-      }
+      if (!file.size || file.size > 25 * 1024 * 1024) throw new Error('Choose a PDF up to 25 MB.');
+      // Only the page count leaves the worker. Never transmit the document, its name or its text.
+      const worker = new Worker(new URL('./page-count.worker.ts', import.meta.url));
+      const pageCount = await new Promise<number>((resolve, reject) => {
+        const fail = () => reject(new Error('Choose a readable, unlocked PDF of 1–500 pages.'));
+        const timer = window.setTimeout(fail, 15000);
+        worker.onerror = fail;
+        worker.onmessage = ({ data }) => {
+          window.clearTimeout(timer);
+          if (Number.isSafeInteger(data) && data > 0 && data <= 500) resolve(data);
+          else fail();
+        };
+        worker.postMessage(file);
+      }).finally(() => worker.terminate());
 
       const res = await fetch('/api/estimate', {
         method: 'POST',
-        body: formData,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serviceType: service, pageCount, currency,
+          urgency: turnaround.includes('Priority') ? 'expedited' : 'standard',
+        }),
       });
 
       const data = await res.json();
@@ -404,14 +413,14 @@ export function MatterEstimator() {
           <div>
             <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-accent/10 border border-accent/20 text-accent text-[11px] font-montserrat font-black uppercase tracking-wider mb-2">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Lextimator™ • AI-Powered Legal Work Estimation Engine</span>
+              <span>Lextimator™ • Page-Based Legal Work Estimation Engine</span>
             </div>
             <h3 className="font-montserrat text-2xl sm:text-3xl font-black text-primary flex items-center gap-1.5">
               <span>Lextimator</span>
               <TrademarkBadge className="w-3.5 h-3.5 sm:w-4 sm:h-4 -translate-y-2 text-accent" />
             </h3>
             <p className="text-xs sm:text-sm text-accent font-montserrat font-bold mt-0.5">
-              AI-Powered Legal Work Estimation
+              Page-Based Legal Work Estimation
             </p>
             <p className="text-xs sm:text-sm text-foreground/60 mt-0.5 font-medium">
               Know the scope, time and cost before you commit.
@@ -588,7 +597,7 @@ export function MatterEstimator() {
                           </div>
 
                           <p className="text-xs text-foreground/60 font-medium max-w-md mx-auto">
-                            Our Senior Legal Lead will review your uploaded brief and dispatch your delivery and audit confirmation to <strong className="text-primary">{email}</strong>. Subject to final scope validation under our single complimentary pilot per organisation policy.
+                            Your brief has not been uploaded. Our team will send secure intake instructions to <strong className="text-primary">{email}</strong>. Subject to final scope validation under our single complimentary pilot per organisation policy.
                           </p>
 
                           <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -1031,27 +1040,27 @@ export function MatterEstimator() {
                   onChange={(e) => setService(e.target.value)}
                   className="w-full px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 text-primary text-xs sm:text-sm font-semibold focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent/30 transition-all cursor-pointer"
                 >
-                  {N8N_SERVICES.map((s) => (
+                  {ESTIMATE_SERVICES.map((s) => (
                     <option key={s.id} value={s.id} className="bg-white text-primary">
                       {s.label}
                     </option>
                   ))}
                 </select>
                 <p className="text-[11px] text-foreground/55 mt-1 font-medium">
-                  {N8N_SERVICES.find((s) => s.id === service)?.desc}
+                  {ESTIMATE_SERVICES.find((s) => s.id === service)?.desc}
                 </p>
               </div>
 
               {/* Field 2: Upload Assignment Brief (.pdf) */}
               <div>
                 <label className="block text-[11px] font-montserrat font-bold uppercase tracking-wider text-primary mb-1.5">
-                  Upload Assignment Brief or Document (.pdf) <span className="text-accent">*</span>
+                  Choose a PDF for local page counting <span className="text-accent">*</span>
                 </label>
 
                 <div className="relative border-2 border-dashed border-slate-200 hover:border-accent/50 bg-slate-50/50 rounded-2xl p-5 transition-all flex items-center justify-between">
                   <input
                     type="file"
-                    id="n8n-document-upload"
+                    id="estimate-document"
                     accept=".pdf"
                     required
                     onChange={handleFileChange}
@@ -1067,8 +1076,8 @@ export function MatterEstimator() {
                       </p>
                       <p className="text-[10.5px] text-foreground/50 mt-0.5 font-medium">
                         {file
-                          ? `${(file.size / 1024).toFixed(1)} KB attached • Ready for Lextimator™ analysis`
-                          : 'Upload documents to let Lextimator™ analyse the assignment scope, turnaround, and cost (Max 25MB).'}
+                          ? `${(file.size / 1024).toFixed(1)} KB • Your PDF stays on this device`
+                          : 'Your PDF stays on this device. Only the page count and pricing selections are sent. Maximum 25 MB and 500 pages.'}
                       </p>
                     </div>
                   </div>
@@ -1189,7 +1198,7 @@ export function MatterEstimator() {
                   {loading ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Lextimator™ Analysing Scope...</span>
+                      <span>Counting pages locally...</span>
                     </>
                   ) : (
                     <>
